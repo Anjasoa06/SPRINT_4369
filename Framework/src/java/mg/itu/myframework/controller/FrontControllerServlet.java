@@ -1,25 +1,33 @@
 package mg.itu.myframework.controller;
 
 import java.io.*;
-import java.lang.reflect.Field;
 import java.lang.reflect.Parameter;
 import java.util.*;
 
 import jakarta.servlet.*;
+import jakarta.servlet.annotation.MultipartConfig;
 import jakarta.servlet.http.*;
 
 import org.springframework.context.ApplicationContext;
-import org.springframework.web.context.WebApplicationContext;
 
 import mg.itu.myframework.annotation.Controller;
-import mg.itu.myframework.annotation.WebApi;
 import mg.itu.myframework.model.MethodClassMapping;
 import mg.itu.myframework.model.UrlMethod;
 import mg.itu.myframework.model.ModelAndView;
+import mg.itu.myframework.model.MapFile;
+import mg.itu.myframework.model.MapSession;
+import mg.itu.myframework.util.SessionUtil;
+import mg.itu.myframework.util.AuthUtil;
+import mg.itu.myframework.util.ControllerUtil;
 
+import mg.itu.myframework.annotation.WebApi;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import mg.itu.myframework.annotation.ObjectArg;
+
+import mg.itu.myframework.util.BindingUtil;
 
 @Controller
+@MultipartConfig
 public class FrontControllerServlet extends HttpServlet {
 
     private List<String> listController = new ArrayList<>();
@@ -36,26 +44,18 @@ public class FrontControllerServlet extends HttpServlet {
 
             this.prefix = (String) context.getAttribute("prefix");
             this.suffix = (String) context.getAttribute("suffix");
-            this.springContext = (ApplicationContext) context.getAttribute(WebApplicationContext.ROOT_WEB_APPLICATION_CONTEXT_ATTRIBUTE);
+            this.springContext = (ApplicationContext) context.getAttribute("springContext");
 
-            if (this.springContext == null) {
-                this.springContext = (ApplicationContext) context.getAttribute("springContext");
-            }
-
-            List<String> controllersFromContext
-                    = (List<String>) context.getAttribute("listController");
-
+            List<String> controllersFromContext = (List<String>) context.getAttribute("listController");
             if (controllersFromContext != null) {
                 this.listController = controllersFromContext;
             }
 
-            Map<UrlMethod, MethodClassMapping> mappingsFromContext
-                    = (Map<UrlMethod, MethodClassMapping>) context.getAttribute("listUrlMapping");
-
+            Map<UrlMethod, MethodClassMapping> mappingsFromContext =
+                    (Map<UrlMethod, MethodClassMapping>) context.getAttribute("listUrlMapping");
             if (mappingsFromContext != null) {
                 this.listUrlMapping = mappingsFromContext;
             }
-
         } catch (Exception e) {
             throw new ServletException("Erreur initialisation", e);
         }
@@ -70,16 +70,15 @@ public class FrontControllerServlet extends HttpServlet {
     }
 
     @Override
-    protected void doGet(HttpServletRequest req, HttpServletResponse res)
-            throws ServletException, IOException {
+    protected void doGet(HttpServletRequest req, HttpServletResponse res) throws ServletException, IOException {
         processRequest(req, res);
     }
 
     @Override
-    protected void doPost(HttpServletRequest req, HttpServletResponse res)
-            throws ServletException, IOException {
+    protected void doPost(HttpServletRequest req, HttpServletResponse res) throws ServletException, IOException {
         processRequest(req, res);
     }
+
 
     private void processRequest(HttpServletRequest req, HttpServletResponse res)
             throws ServletException, IOException {
@@ -88,7 +87,6 @@ public class FrontControllerServlet extends HttpServlet {
         String path = uri.substring(req.getContextPath().length());
 
         String method = req.getMethod();
-
         MethodClassMapping mapping = getMapping(path, method);
 
         if (mapping != null) {
@@ -100,6 +98,7 @@ public class FrontControllerServlet extends HttpServlet {
             PrintWriter out = res.getWriter();
 
             out.println("URL : " + path + "<br>");
+
             out.println("Aucune correspondance trouvée pour l'URL : "
                     + path + "<br>");
 
@@ -134,199 +133,142 @@ public class FrontControllerServlet extends HttpServlet {
     }
 
     private MethodClassMapping getMapping(String urlName, String method) {
-
-        for (Map.Entry<UrlMethod, MethodClassMapping> entry
-                : listUrlMapping.entrySet()) {
-
+        for (Map.Entry<UrlMethod, MethodClassMapping> entry : listUrlMapping.entrySet()) {
             UrlMethod url = entry.getKey();
-
-            if (url.getUrl().equals(urlName)
-                    && url.getMethod().equals(method)) {
-
+            if (url.getUrl().equals(urlName) && url.getMethod().equals(method)) {
                 return entry.getValue();
             }
         }
-
         return null;
     }
 
-    private void invokeMethod(
-            MethodClassMapping mapping,
-            HttpServletRequest req,
-            HttpServletResponse res)
-            throws ServletException, IOException {
+    private void invokeMethod(MethodClassMapping mapping, HttpServletRequest req, HttpServletResponse res) throws ServletException, IOException {
+        int authStatus = AuthUtil.check(req, mapping.getClasse(), mapping.getMethode());
+        if (authStatus != AuthUtil.AUTHORIZED) {
+            res.setStatus(authStatus);
+            res.setContentType("text/html");
+            res.setCharacterEncoding("UTF-8");
+            res.getWriter().println("<p>" + AuthUtil.getMessage(authStatus) + "</p>");
+            return;
+        }
 
+        PrintWriter out = res.getWriter();
         try {
+            Object instance = ControllerUtil.getInstance(mapping, req);
 
-            Object instance
-                    = mapping.getClasse().getDeclaredConstructor().newInstance();
-
-            Parameter[] parameters
-                    = mapping.getMethode().getParameters();
-
+            Parameter[] parameters = mapping.getMethode().getParameters();  
             Object result;
 
             if (parameters.length == 0) {
-
                 result = mapping.getMethode().invoke(instance);
-
             } else {
-
-                Object[] args
-                        = getArgs(springContext, parameters, req);
-
-                result
-                        = mapping.getMethode().invoke(instance, args);
+                Object[] args = getArgs(springContext, parameters, req);
+                result = mapping.getMethode().invoke(instance, args);
+                if (SessionUtil.verifyMapSessionObject(req, args)) {
+                    SessionUtil.rectifySession(req, SessionUtil.getMapSessionContext(req));
+                }
             }
-
-            // WEB API
             if (mapping.getMethode().isAnnotationPresent(WebApi.class)) {
 
                 res.setContentType("application/json");
                 res.setCharacterEncoding("UTF-8");
 
-                ObjectMapper objectMapper = new ObjectMapper();
+                PrintWriter jsonWriter = res.getWriter();
 
-                String json
-                        = objectMapper.writeValueAsString(result);
+                if (result instanceof String) {
+                    jsonWriter.println((String) result);
 
-                res.getWriter().println(json);
+                } else {
+                    ObjectMapper objectMapper = new ObjectMapper();
+                    String json = objectMapper.writeValueAsString(result);
 
-            } // JSP
-            else if (result instanceof ModelAndView) {
-
-                ModelAndView modelAndView
-                        = (ModelAndView) result;
-
-                for (Map.Entry<String, Object> entry
-                        : modelAndView.getModel().entrySet()) {
-
-                    req.setAttribute(
-                            entry.getKey(),
-                            entry.getValue()
-                    );
+                    jsonWriter.println(json);
                 }
 
-                String viewPath
-                        = getPrefix()
-                        + modelAndView.getView()
-                        + getSuffix();
-
-                req.getRequestDispatcher(viewPath)
-                        .forward(req, res);
-
+            }
+            else if (result instanceof ModelAndView) {
+                ModelAndView modelAndView = (ModelAndView) result;
+                for (Map.Entry<String, Object> entry : modelAndView.getModel().entrySet()) {
+                    req.setAttribute(entry.getKey(), entry.getValue());
+                }
+                String viewPath = getPrefix() + modelAndView.getView() + getSuffix();
+                req.getRequestDispatcher(viewPath).forward(req, res);
             } else {
-
-                res.getWriter().println(
-                        "La méthode "
-                        + mapping.getMethode().getName()
-                        + " ne retourne pas un ModelAndView."
-                );
+                out.println("La méthode " + mapping.getMethode().getName() +
+                        " de la classe " + mapping.getClasse().getName() +
+                        " ne retourne pas un objet ModelAndView.");
             }
 
         } catch (Exception e) {
             e.printStackTrace();
-
-            if (e instanceof java.lang.reflect.InvocationTargetException) {
-                Throwable cause = e.getCause();
-
-                System.out.println("Erreur dans la méthode appelée : ");
-                System.out.println(cause);
-                cause.printStackTrace();
-            } else {
-                System.out.println("Erreur lors du traitement de la requête : ");
-                System.out.println(e);
-            }
+            out.println("Erreur lors du traitement de la requête : " + e.getMessage());
         }
     }
 
-    private Object[] getArgs(ApplicationContext springContext, Parameter[] parameters, HttpServletRequest req) {
-        List<Object> args = new ArrayList<>();
+    private MapFile toMapFile(Part part) throws IOException {
+        String fileName = part.getSubmittedFileName();
+        if (fileName == null || fileName.isEmpty()) {
+            return null;
+        }
+        int dot = fileName.lastIndexOf('.');
+        String extension = dot >= 0 ? fileName.substring(dot + 1) : "";
+        try (InputStream in = part.getInputStream()) {
+            return new MapFile(fileName, in.readAllBytes(), extension);
+        }
+    }
 
-        for (Parameter parameter : parameters) {
-            Class<?> parameterType = parameter.getType();
+    private boolean isMultipart(HttpServletRequest req) {
+        String contentType = req.getContentType();
+        return contentType != null && contentType.toLowerCase().startsWith("multipart/");
+    }
 
-            if (parameterType == ApplicationContext.class) {
-                args.add(springContext);
-                continue;
-            }
+    private MapFile readFile(HttpServletRequest req, String name) throws IOException, ServletException {
+        if (!isMultipart(req)) {
+            return null;
+        }
+        Part part = req.getPart(name);
+        return part == null ? null : toMapFile(part);
+    }
 
-            String parameterName = parameter.getName();
-            String parameterValue = req.getParameter(parameterName);
-
-            if (parameterType == String.class
-                    || parameterType == int.class
-                    || parameterType == Integer.class
-                    || parameterType == long.class
-                    || parameterType == Long.class
-                    || parameterType == double.class
-                    || parameterType == Double.class
-                    || parameterType == boolean.class
-                    || parameterType == Boolean.class) {
-
-                args.add(convertParameter(parameterValue, parameterType));
-
-            } else {
-                try {
-                    args.add(createObject(parameterType, req));
-                } catch (Exception e) {
-                    e.printStackTrace();
+    private MapFile[] readFiles(HttpServletRequest req, String name) throws IOException, ServletException {
+        List<MapFile> files = new ArrayList<>();
+        if (isMultipart(req)) {
+            for (Part part : req.getParts()) {
+                if (part.getName().equals(name)) {
+                    MapFile file = toMapFile(part);
+                    if (file != null) {
+                        files.add(file);
+                    }
                 }
             }
         }
-
-        return args.toArray();
+        return files.toArray(new MapFile[0]);
     }
 
-    private Object convertParameter(
-            String value,
-            Class<?> targetType) {
+    private Object[] getArgs(ApplicationContext springContext, Parameter[] parameters, HttpServletRequest req) throws Exception {
+        Object[] args = new Object[parameters.length];
 
-        if (targetType == String.class) {
+        for (int i = 0; i < parameters.length; i++) {
+            Parameter parameter = parameters[i];
+            Class<?> parameterType = parameter.getType();
 
-            return value;
-
-        } else if (targetType == int.class
-                || targetType == Integer.class) {
-
-            return Integer.parseInt(value);
-
-        } else if (targetType == long.class
-                || targetType == Long.class) {
-
-            return Long.parseLong(value);
-
-        } else if (targetType == double.class
-                || targetType == Double.class) {
-
-            return Double.parseDouble(value);
-
-        } else if (targetType == boolean.class
-                || targetType == Boolean.class) {
-
-            return Boolean.parseBoolean(value);
-        }
-
-        return null;
-    }
-
-    private Object createObject(Class<?> targetType, HttpServletRequest req) throws Exception {
-        Object object = targetType.getDeclaredConstructor().newInstance();
-
-        Field[] fields = targetType.getDeclaredFields();
-
-        for (Field field : fields) {
-            String fieldName = field.getName();
-            String value = req.getParameter(fieldName);
-
-            if (value != null) {
-                Object convertedValue = convertParameter(value, field.getType());
-
-                field.setAccessible(true);
-                field.set(object, convertedValue);
+            if (parameterType == ApplicationContext.class) {
+                args[i] = springContext;
+            } else if (parameterType == MapSession.class) {
+                SessionUtil.setMapSession(req, SessionUtil.getMapSessionContext(req));
+                args[i] = SessionUtil.getMapSessionContext(req);
+            } else if (parameterType == MapFile.class) {
+                args[i] = readFile(req, parameter.getName());
+            } else if (parameterType == MapFile[].class) {
+                args[i] = readFiles(req, parameter.getName());
+            } else if (parameter.isAnnotationPresent(ObjectArg.class)) {
+                args[i] = BindingUtil.buildObject(parameter.getName(), parameterType, req);
+            } else {
+                String value = req.getParameter(parameter.getName());
+                args[i] = BindingUtil.convertParameter(value, parameterType);
             }
         }
 
-        return object;
+        return args;
     }
 }

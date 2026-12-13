@@ -10,8 +10,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.springframework.web.context.WebApplicationContext;
-
 import mg.itu.myframework.annotation.Controller;
 import mg.itu.myframework.model.MethodClassMapping;
 import mg.itu.myframework.model.UrlMethod;
@@ -25,11 +23,13 @@ public class AppStartUpListener implements ServletContextListener {
         try {
             System.out.println("-----------------------------------------");
             ServletContext context = sce.getServletContext();
-            Object springContext = context.getAttribute(WebApplicationContext.ROOT_WEB_APPLICATION_CONTEXT_ATTRIBUTE);
+            Object springContext = context.getAttribute("springContext");
 
             String packageName = context.getInitParameter("packageNames");
             String prefix = context.getInitParameter("prefix");
             String suffix = context.getInitParameter("suffix");
+            String sessionAuth = context.getInitParameter("sessionAuth");
+            String roleAuth = context.getInitParameter("roleAuth");
 
             if (packageName == null || packageName.trim().isEmpty()) {
                 throw new RuntimeException(
@@ -55,6 +55,8 @@ public class AppStartUpListener implements ServletContextListener {
             context.setAttribute("prefix", prefix);
             context.setAttribute("suffix", suffix);
             context.setAttribute("springContext", springContext);
+            context.setAttribute("sessionAuth", sessionAuth);
+            context.setAttribute("roleAuth", roleAuth);
 
             System.out.println("Framework initialisé.");
             System.out.println("-----------------------------------------");
